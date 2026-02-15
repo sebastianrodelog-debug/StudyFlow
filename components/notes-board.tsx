@@ -21,26 +21,21 @@ import {
   Diamond,
   Hexagon,
   Shapes,
+  Bold,
+  Italic,
+  Type,
+  LayoutTemplate,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { useNotes } from "@/hooks/use-notes"
+import { useNotes, type StickyNote } from "@/hooks/use-notes"
+import { toast } from "sonner"
 import { debounce } from "lodash"
 
 // ── Types ──────────────────────────────────────────────────────────
 
 type NoteShape = "rectangle" | "circle" | "triangle" | "heart" | "star" | "diamond" | "hexagon"
 
-interface StickyNote {
-  id: string
-  content: string
-  color: string
-  x: number
-  y: number
-  width: number
-  height: number
-  zIndex: number
-  shape: NoteShape
-}
+
 
 interface Connection {
   id: string
@@ -90,8 +85,8 @@ const penColors = [
 
 const penWidths = [2, 4, 7]
 
-const BOARD_W = 3000
-const BOARD_H = 2000
+const BOARD_W = 6000
+const BOARD_H = 6000
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 2
 const ZOOM_STEP = 0.15
@@ -294,10 +289,20 @@ export function NotesBoard() {
   const [selectedShape, setSelectedShape] = useState<NoteShape>("rectangle")
   const [showShapePicker, setShowShapePicker] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [resizing, setResizing] = useState<{
+    id: string
+    handle: string
+    startX: number
+    startY: number
+    startW: number
+    startH: number
+    startNoteX: number
+    startNoteY: number
+  } | null>(null)
 
   // Zoom & pan
   const [zoom, setZoom] = useState(1)
-  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [pan, setPan] = useState({ x: -2500, y: -2500 })
   const [isPanning, setIsPanning] = useState(false)
   const [panStart, setPanStart] = useState({ x: 0, y: 0 })
 
@@ -318,10 +323,10 @@ export function NotesBoard() {
 
   // Sync remote data
   useEffect(() => {
-    if (!dragging) {
+    if (!dragging && !resizing) {
       setNotes(remoteNotes)
     }
-  }, [remoteNotes, dragging])
+  }, [remoteNotes, dragging, resizing])
 
   useEffect(() => {
     setConnections(remoteConnections)
@@ -593,8 +598,39 @@ export function NotesBoard() {
           )
         )
       }
+
+      if (resizing) {
+        // Delta in screen pixels
+        // We need raw client delta, but scaled by zoom
+        const dx = (e.clientX - resizing.startX) / zoom
+        const dy = (e.clientY - resizing.startY) / zoom
+
+        setNotes(prev => prev.map(n => {
+          if (n.id !== resizing.id) return n
+
+          let newX = resizing.startNoteX
+          let newY = resizing.startNoteY
+          let newW = resizing.startW
+          let newH = resizing.startH
+
+          if (resizing.handle.includes("e")) newW = Math.max(100, resizing.startW + dx)
+          if (resizing.handle.includes("s")) newH = Math.max(100, resizing.startH + dy)
+          if (resizing.handle.includes("w")) {
+            const w = Math.max(100, resizing.startW - dx)
+            newX = resizing.startNoteX + (resizing.startW - w)
+            newW = w
+          }
+          if (resizing.handle.includes("n")) {
+            const h = Math.max(100, resizing.startH - dy)
+            newY = resizing.startNoteY + (resizing.startH - h)
+            newH = h
+          }
+
+          return { ...n, x: newX, y: newY, width: newW, height: newH }
+        }))
+      }
     },
-    [isPanning, panStart, mode, currentStroke, screenToBoard, dragging, dragOffset, zoom, pan]
+    [isPanning, panStart, mode, currentStroke, screenToBoard, dragging, dragOffset, zoom, pan, resizing]
   )
 
   const handleBoardPointerUp = useCallback((e: React.PointerEvent) => {
@@ -611,6 +647,7 @@ export function NotesBoard() {
       firestoreAddStroke(currentStroke)
     }
 
+
     if (dragging) {
       const note = notes.find(n => n.id === dragging)
       if (note) {
@@ -618,9 +655,22 @@ export function NotesBoard() {
       }
     }
 
+    if (resizing) {
+      const note = notes.find(n => n.id === resizing.id)
+      if (note) {
+        firestoreUpdateNote(note.id, {
+          x: note.x,
+          y: note.y,
+          width: note.width,
+          height: note.height
+        })
+      }
+    }
+
     setCurrentStroke(null)
     setDragging(null)
-  }, [isPanning, mode, currentStroke, dragging, notes])
+    setResizing(null)
+  }, [isPanning, mode, currentStroke, dragging, resizing, notes])
 
   // ── Eraser ──────────────────────────────────────────────────────
 
@@ -675,28 +725,52 @@ export function NotesBoard() {
     [mode, notes, screenToBoard, bringToFront, connectFrom, connectionColor]
   )
 
+  const handleResizePointerDown = (e: React.PointerEvent, noteId: string, handle: string) => {
+    e.stopPropagation()
+    e.preventDefault()
+    const note = notes.find(n => n.id === noteId)
+    if (!note) return
+
+    setResizing({
+      id: noteId,
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: note.width,
+      startH: note.height,
+      startNoteX: note.x,
+      startNoteY: note.y
+    })
+
+    // Capture pointer on the handle itself or viewport? 
+    // Using viewport or body is safer for dragging outside the note
+    const target = e.target as HTMLElement
+    target.setPointerCapture(e.pointerId)
+  }
+
   // ── CRUD ────────────────────────────────────────────────────────
 
   const addNote = async () => {
-    const cx = (-pan.x + (viewportRef.current?.clientWidth || 600) / 2) / zoom
-    const cy = (-pan.y + (viewportRef.current?.clientHeight || 400) / 2) / zoom
-    const size = selectedShape === "circle" || selectedShape === "heart" || selectedShape === "star"
-      ? { width: 200, height: 200 }
-      : selectedShape === "diamond" || selectedShape === "hexagon"
-        ? { width: 220, height: 200 }
-        : selectedShape === "triangle"
-          ? { width: 240, height: 200 }
-          : { width: 230, height: 180 }
+    const vw = viewportRef.current?.clientWidth || window.innerWidth
+    const vh = viewportRef.current?.clientHeight || window.innerHeight
 
-    const newNote = {
-      content: "",
+    // Calculate center of current view
+    const cx = (-pan.x + vw / 2) / zoom
+    const cy = (-pan.y + vh / 2) / zoom
+
+    const newNote: Omit<StickyNote, "id"> = {
+      content: "Nueva nota",
       color: selectedColor,
-      x: cx - size.width / 2 + (Math.random() - 0.5) * 100,
-      y: cy - size.height / 2 + (Math.random() - 0.5) * 80,
-      width: size.width,
-      height: size.height,
+      x: cx - 100 + Math.random() * 40,
+      y: cy - 100 + Math.random() * 40,
+      width: 200,
+      height: 200,
       zIndex: maxZ + 1,
       shape: selectedShape,
+      bold: false,
+      italic: false,
+      fontSize: "medium",
+      fontFamily: "sans"
     }
 
     setMaxZ((p) => p + 1)
@@ -722,6 +796,58 @@ export function NotesBoard() {
   const changeNoteShape = (id: string, shape: NoteShape) => {
     setNotes((prev) => prev.map((n) => (n.id === id ? { ...n, shape } : n)))
     firestoreUpdateNote(id, { shape })
+  }
+
+  const toggleStyle = (style: "bold" | "italic") => {
+    if (!editingId && !dragging) return // Only works if we have a context of "selected" note, which is tricky in this current setup without a explicit "selected" state distinct from editing/dragging.
+    // For now, let's assume we add a "selectedId" state or use the "last interacted" note? 
+    // Actually, let's implement a Context Menu for the note or a floating toolbar that appears near the selected note.
+  }
+
+  const updateNoteStyle = (id: string, style: Partial<StickyNote>) => {
+    setNotes(prev => prev.map(n => n.id === id ? { ...n, ...style } : n))
+    firestoreUpdateNote(id, style)
+  }
+
+  const addTemplate = (type: "mindmap" | "flowchart") => {
+    const vw = viewportRef.current?.clientWidth || window.innerWidth
+    const vh = viewportRef.current?.clientHeight || window.innerHeight
+
+    // Calculate center of current view
+    const cx = (-pan.x + vw / 2) / zoom
+    const cy = (-pan.y + vh / 2) / zoom
+
+    if (type === "mindmap") {
+      // Central Idea
+      firestoreAddNote({
+        content: "Idea Central",
+        color: "bg-pastel-lavender",
+        x: cx - 100, y: cy - 50,
+        width: 200, height: 100,
+        zIndex: maxZ + 1, shape: "rectangle",
+        bold: true, fontSize: "large"
+      } as any)
+
+      // Branches
+      const offsets = [
+        { x: -300, y: -200, c: "bg-pastel-blue" },
+        { x: 300, y: -200, c: "bg-pastel-pink" },
+        { x: -300, y: 200, c: "bg-pastel-green" },
+        { x: 300, y: 200, c: "bg-pastel-yellow" }
+      ]
+
+      offsets.forEach((off, i) => {
+        firestoreAddNote({
+          content: `Rama ${i + 1}`,
+          color: off.c,
+          x: cx + off.x, y: cy + off.y,
+          width: 150, height: 100,
+          zIndex: maxZ + 2, shape: "rectangle"
+        } as any)
+      })
+
+      toast.success("Plantilla de Mapa Mental agregada")
+    }
   }
 
   const deleteConnection = (id: string) => {
@@ -979,6 +1105,32 @@ export function NotesBoard() {
         </div>
 
         {/* Drag handle (center top of rectangle, outside for clipped shapes) */}
+        {/* Resize Handles (Only in select mode) */}
+        {mode === "select" && (
+          <>
+            {/* NW */}
+            <div
+              className="absolute -top-1.5 -left-1.5 w-3 h-3 bg-blue-500 rounded-full cursor-nw-resize opacity-0 group-hover:opacity-100 transition-opacity z-20"
+              onPointerDown={(e) => handleResizePointerDown(e, note.id, "nw")}
+            />
+            {/* NE */}
+            <div
+              className="absolute -top-1.5 -right-1.5 w-3 h-3 bg-blue-500 rounded-full cursor-ne-resize opacity-0 group-hover:opacity-100 transition-opacity z-20"
+              onPointerDown={(e) => handleResizePointerDown(e, note.id, "ne")}
+            />
+            {/* SW */}
+            <div
+              className="absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-blue-500 rounded-full cursor-sw-resize opacity-0 group-hover:opacity-100 transition-opacity z-20"
+              onPointerDown={(e) => handleResizePointerDown(e, note.id, "sw")}
+            />
+            {/* SE */}
+            <div
+              className="absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-blue-500 rounded-full cursor-se-resize opacity-0 group-hover:opacity-100 transition-opacity z-20"
+              onPointerDown={(e) => handleResizePointerDown(e, note.id, "se")}
+            />
+          </>
+        )}
+
         {note.shape === "rectangle" && (
           <div className="absolute top-2 left-3 opacity-40 group-hover:opacity-60 transition-opacity">
             <GripVertical className="h-4 w-4 text-muted-foreground" />
@@ -996,7 +1148,18 @@ export function NotesBoard() {
             }}
             onBlur={() => setEditingId(null)}
             placeholder="Escribe aqui..."
-            className="flex-1 resize-none bg-transparent text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/50 focus:outline-none"
+            className={cn(
+              "w-full h-full resize-none bg-transparent border-none focus:outline-none text-center p-4 font-handwriting",
+              note.bold && "font-bold",
+              note.italic && "italic",
+              note.fontSize === "small" && "text-sm",
+              note.fontSize === "medium" && "text-base",
+              note.fontSize === "large" && "text-xl",
+              note.fontFamily === "serif" && "font-serif",
+              note.fontFamily === "mono" && "font-mono",
+              note.fontFamily === "sans" && "font-sans",
+              "placeholder:text-muted-foreground/50 focus:outline-none"
+            )}
             style={{ cursor: "text" }}
             readOnly={mode !== "select"}
           />
@@ -1009,7 +1172,7 @@ export function NotesBoard() {
 
   return (
     <div className="flex h-full flex-col">
-      {/* ─── Toolbar ─────────────────────────────────────────────── */}
+      {/* ─── Top Toolbar ─────────────────────────────────────────────── */}
       <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2.5">
         <h1 className="mr-1 text-lg font-bold text-foreground hidden sm:block">Tablero</h1>
 
@@ -1163,80 +1326,9 @@ export function NotesBoard() {
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
-
-        {/* Shape picker dropdown */}
-        <div className="relative" ref={shapePickerRef}>
-          <button
-            onClick={() => setShowShapePicker(!showShapePicker)}
-            className={cn(
-              "flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-sm transition-all",
-              showShapePicker ? "bg-primary/20 text-foreground" : "bg-muted text-muted-foreground hover:text-foreground"
-            )}
-            title="Forma de nota"
-            aria-label="Elegir forma"
-          >
-            <Shapes className="h-4 w-4" />
-            {shapeOptions.find((s) => s.id === selectedShape)?.icon &&
-              (() => {
-                const Icon = shapeOptions.find((s) => s.id === selectedShape)!.icon
-                return <Icon className="h-3.5 w-3.5" />
-              })()
-            }
-          </button>
-          {showShapePicker && (
-            <div className="absolute right-0 top-full mt-2 z-50 grid grid-cols-3 gap-2 rounded-xl bg-card p-3 shadow-xl border border-border w-[280px] sm:w-[320px]">
-              {shapeOptions.map((s) => (
-                <button
-                  key={s.id}
-                  onClick={() => {
-                    setSelectedShape(s.id)
-                    setShowShapePicker(false)
-                  }}
-                  className={cn(
-                    "flex flex-col items-center gap-2 rounded-lg p-3 transition-colors aspect-square justify-center",
-                    selectedShape === s.id
-                      ? "bg-primary/10 text-primary border border-primary/20"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground border border-transparent"
-                  )}
-                  title={s.label}
-                >
-                  <s.icon className="h-6 w-6" />
-                  <span className="text-xs font-medium leading-none">{s.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Note color picker */}
-        <div className="flex items-center gap-1.5">
-          {noteColors.map((c) => (
-            <button
-              key={c.value}
-              onClick={() => setSelectedColor(c.value)}
-              className={cn(
-                "h-5 w-5 rounded-full transition-all",
-                c.value,
-                selectedColor === c.value
-                  ? "ring-2 ring-primary ring-offset-2"
-                  : "hover:scale-110"
-              )}
-              aria-label={`Color nota ${c.label}`}
-            />
-          ))}
-        </div>
-
-        {/* Add note button */}
-        <button
-          onClick={addNote}
-          className="flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-sm font-medium text-primary-foreground shadow-sm transition-all hover:shadow-md active:scale-[0.97]"
-        >
-          <Plus className="h-4 w-4" />
-          <span className="hidden sm:inline">Nota</span>
-        </button>
       </div>
 
-      {/* ─── Board Viewport ────────────────────────────────────────── */}
+      {/* ─── Main Board Area ─────────────────────────────────────────── */}
       <div
         ref={viewportRef}
         className={cn("relative flex-1 overflow-hidden bg-muted/30", cursorClass)}
@@ -1246,6 +1338,125 @@ export function NotesBoard() {
         onPointerUp={handleBoardPointerUp}
         onContextMenu={(e) => e.preventDefault()}
       >
+
+        {/* Floating Toolbar (Top Left) */}
+        <div className="absolute top-4 left-4 z-10 flex flex-col gap-2 pointer-events-auto">
+          <div className="relative z-20 flex items-center gap-1.5 rounded-2xl bg-card p-1.5 shadow-sm border border-border/50 backdrop-blur-sm">
+
+            {/* Shape Picker Toggle */}
+            <div className="relative" ref={shapePickerRef}>
+              <button
+                onClick={() => setShowShapePicker(!showShapePicker)}
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-xl text-muted-foreground transition-all hover:bg-muted hover:text-foreground",
+                  showShapePicker && "bg-primary/10 text-primary"
+                )}
+                title="Formas"
+              >
+                <Shapes className="h-5 w-5" />
+              </button>
+
+              {/* Floating Shape Options */}
+              {showShapePicker && (
+                <div className="absolute top-0 left-12 grid w-64 grid-cols-3 gap-2 rounded-2xl bg-card p-3 shadow-xl border border-border animate-in fade-in zoom-in-95 slide-in-from-left-2">
+                  {shapeOptions.map((s) => (
+                    <button
+                      key={s.id}
+                      onClick={() => {
+                        setSelectedShape(s.id)
+                        setShowShapePicker(false)
+                      }}
+                      className={cn(
+                        "flex flex-col items-center gap-2 rounded-xl p-3 transition-all hover:bg-muted",
+                        selectedShape === s.id && "bg-primary/10 text-primary"
+                      )}
+                      title={s.label}
+                    >
+                      <s.icon className="h-6 w-6" />
+                      <span className="text-xs font-medium leading-none">{s.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="h-4 w-px bg-border/50 mx-1" />
+
+            {/* Templates Button */}
+            <button
+              onClick={() => addTemplate("mindmap")}
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-muted-foreground transition-all hover:bg-muted hover:text-foreground"
+              title="Plantilla: Mapa Mental"
+            >
+              <LayoutTemplate className="h-5 w-5" />
+            </button>
+          </div>
+
+          {/* Formatting Toolbar (Visible when selecting) */}
+          {mode === "select" && (
+            <div className="flex items-center gap-1.5 rounded-2xl bg-card p-1.5 shadow-sm border border-border/50 backdrop-blur-sm animate-in fade-in slide-in-from-left-2">
+              <button
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (editingId) updateNoteStyle(editingId, { bold: !notes.find(n => n.id === editingId)?.bold })
+                  else toast.info("Debes estar editando una nota")
+                }}
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted",
+                  notes.find(n => n.id === editingId)?.bold && "bg-primary/10 text-primary"
+                )}
+                title="Negrita"
+              >
+                <Bold className="h-4 w-4" />
+              </button>
+              <button
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (editingId) updateNoteStyle(editingId, { italic: !notes.find(n => n.id === editingId)?.italic })
+                  else toast.info("Debes estar editando una nota")
+                }}
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted",
+                  notes.find(n => n.id === editingId)?.italic && "bg-primary/10 text-primary"
+                )}
+                title="Cursiva"
+              >
+                <Italic className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Floating Controls (Bottom Right) */}
+        <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2 pointer-events-auto">
+          {/* Note color picker */}
+          <div className="flex items-center gap-1.5 rounded-full bg-card p-1.5 shadow-sm border border-border/50 backdrop-blur-sm">
+            {noteColors.map((c) => (
+              <button
+                key={c.value}
+                onClick={() => setSelectedColor(c.value)}
+                className={cn(
+                  "h-5 w-5 rounded-full transition-all",
+                  c.value,
+                  selectedColor === c.value
+                    ? "ring-2 ring-primary ring-offset-2"
+                    : "hover:scale-110"
+                )}
+                aria-label={`Color nota ${c.label}`}
+              />
+            ))}
+          </div>
+
+          {/* Add note button */}
+          <button
+            onClick={addNote}
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-sm font-medium text-primary-foreground shadow-sm transition-all hover:shadow-md active:scale-[0.97]"
+          >
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">Nota</span>
+          </button>
+        </div>
+
         {/* Transformed board layer */}
         <div
           style={{

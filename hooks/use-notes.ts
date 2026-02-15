@@ -26,6 +26,11 @@ export interface StickyNote {
     height: number
     zIndex: number
     shape: NoteShape
+    // Text Styling
+    bold?: boolean
+    italic?: boolean
+    fontSize?: "small" | "medium" | "large"
+    fontFamily?: "sans" | "serif" | "mono"
 }
 
 export interface Connection {

@@ -13,6 +13,7 @@ import {
   Moon,
   Sun,
   Laptop,
+  Code,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Dashboard } from "@/components/dashboard"
@@ -119,6 +120,11 @@ export function AppShell() {
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {tipOfTheDay}
             </p>
+          </div>
+
+          <div className="flex items-center gap-2 px-2 mb-4 text-xs text-muted-foreground opacity-70 hover:opacity-100 transition-opacity">
+            <Code className="h-3 w-3" />
+            <span>Powered by Sebastian R.</span>
           </div>
 
           <div className="border-t border-border pt-4">
